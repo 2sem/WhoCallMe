@@ -1,2 +1,3 @@
-Fullscreen photo mode now fills the preview edge to edge, with no margin around the photo.
-Stability improvements.
+Convert One now works with contacts you’ve shared through Limited Contacts access.
+The converted-contact count updates as you convert contacts one at a time.
+The app no longer creates placeholder-only contact photos when there’s no usable photo or work information to include.
