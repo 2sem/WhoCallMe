@@ -9,6 +9,7 @@
 import XCTest
 import Contacts
 import SwiftData
+import UIKit
 @testable import App
 
 class WhoCallMeTests: XCTestCase {
@@ -86,6 +87,9 @@ final class ConvertOneSelectedContactTests: XCTestCase {
             LSDefaults.Keys.needContainsOrg,
             LSDefaults.Keys.needContainsDept,
             LSDefaults.Keys.needContainsJob,
+            LSDefaults.Keys.needPhotoContainsOrg,
+            LSDefaults.Keys.needPhotoContainsDept,
+            LSDefaults.Keys.needPhotoContainsJob,
         ]
         let defaults = LSDefaults.Defaults
         let previous = keys.map { defaults.object(forKey: $0) }
@@ -222,6 +226,335 @@ final class ConvertOneSelectedContactTests: XCTestCase {
             XCTAssertEqual(backups.first?.generatedSuffix, "previous")
         }
     }
+
+    func testConvertOneSkipsContactsWithoutUsablePhotoMaterialOrOtherChanges() async throws {
+        for scenario in 0..<3 {
+            try await withFixture { context, store in
+                LSDefaults.needMakeIncomingPhoto = true
+                LSDefaults.needPhotoContainsOrg = false
+                LSDefaults.needPhotoContainsDept = true
+                LSDefaults.needPhotoContainsJob = true
+                LSDefaults.needContainsOrg = false
+                LSDefaults.needContainsDept = false
+                LSDefaults.needContainsJob = false
+
+                let selected = CNMutableContact()
+                selected.givenName = "Selected"
+                if scenario == 1 {
+                    selected.organizationName = "Disabled photo field"
+                    selected.departmentName = " \t\n"
+                    selected.jobTitle = "\n "
+                } else if scenario == 2 {
+                    selected.imageData = Data([0x00, 0x01, 0x02])
+                }
+                store.results = [selected]
+                let service = ContactService(modelContext: context, selectedContactStore: store)
+
+                try await service.convertOne(selected.identifier)
+
+                XCTAssertEqual(store.requestedIDs, [selected.identifier], "scenario \(scenario)")
+                XCTAssertTrue(store.savedIDs.isEmpty, "scenario \(scenario)")
+                XCTAssertEqual(try context.fetchCount(FetchDescriptor<ContactBackup>()), 0, "scenario \(scenario)")
+            }
+        }
+    }
+
+    func testConvertOneSavesSuffixWithoutGeneratingIconOnlyPhoto() async throws {
+        try await withFixture { context, store in
+            LSDefaults.needMakeIncomingPhoto = true
+            LSDefaults.needPhotoContainsOrg = false
+            LSDefaults.needPhotoContainsDept = false
+            LSDefaults.needPhotoContainsJob = false
+            LSDefaults.needContainsOrg = true
+            LSDefaults.needContainsDept = false
+            LSDefaults.needContainsJob = false
+            let selected = CNMutableContact()
+            selected.givenName = "Suffix only"
+            selected.organizationName = "Company"
+            store.results = [selected]
+            let service = ContactService(modelContext: context, selectedContactStore: store)
+
+            try await service.convertOne(selected.identifier)
+
+            XCTAssertEqual(store.savedIDs, [selected.identifier])
+            XCTAssertEqual(store.savedSuffix, "Company")
+            XCTAssertNil(store.savedImageData)
+            let backups = try context.fetch(FetchDescriptor<ContactBackup>())
+            XCTAssertEqual(backups.count, 1)
+            let backup = try XCTUnwrap(backups.first)
+            XCTAssertEqual(backup.id, selected.identifier)
+            XCTAssertEqual(backup.generatedSuffix, "Company")
+            XCTAssertNil(backup.generatedImage)
+        }
+    }
+
+    func testConvertOneGeneratesImageFromOriginalPhoto() async throws {
+        try await withFixture { context, store in
+            LSDefaults.needMakeIncomingPhoto = true
+            LSDefaults.needPhotoContainsOrg = false
+            LSDefaults.needPhotoContainsDept = false
+            LSDefaults.needPhotoContainsJob = false
+            LSDefaults.needContainsOrg = false
+            LSDefaults.needContainsDept = false
+            LSDefaults.needContainsJob = false
+            let selected = CNMutableContact()
+            selected.givenName = "Photo"
+            let original = makeTestPhoto(.red)
+            selected.imageData = original
+            store.results = [selected]
+            let service = ContactService(modelContext: context, selectedContactStore: store)
+
+            try await service.convertOne(selected.identifier)
+
+            XCTAssertEqual(store.savedIDs, [selected.identifier])
+            let rendered = try XCTUnwrap(store.savedImageData)
+            XCTAssertNotNil(UIImage(data: rendered))
+            XCTAssertNotEqual(rendered, original)
+            let backups = try context.fetch(FetchDescriptor<ContactBackup>())
+            XCTAssertEqual(backups.count, 1)
+            let backup = try XCTUnwrap(backups.first)
+            XCTAssertEqual(backup.id, selected.identifier)
+            XCTAssertEqual(backup.imageData, original)
+            XCTAssertEqual(backup.generatedImage, rendered)
+        }
+    }
+
+    func testConvertAllEnabledPhotoTextFieldsStillProduceAnImage() async throws {
+        // Each text field must independently be sufficient when the other
+        // photo fields are disabled and there is no original photo.
+        for field in 0..<3 {
+            try await withFixture { context, _ in
+                LSDefaults.needMakeIncomingPhoto = true
+                LSDefaults.needPhotoContainsOrg = field == 0
+                LSDefaults.needPhotoContainsDept = field == 1
+                LSDefaults.needPhotoContainsJob = field == 2
+                let selected = CNMutableContact()
+                selected.givenName = "Selected"
+                selected.organizationName = field == 0 ? "Company" : ""
+                selected.departmentName = field == 1 ? "Department" : ""
+                selected.jobTitle = field == 2 ? "Title" : ""
+                var saved: [CNMutableContact] = []
+
+                try await ContactService(modelContext: context).convertAll(
+                    contacts: [selected],
+                    onProgress: { _, _ in },
+                    isCancelled: { false },
+                    save: { saved.append($0) }
+                )
+
+                XCTAssertEqual(saved.map(\.identifier), [selected.identifier], "field \(field)")
+                let imageData = try XCTUnwrap(saved.first?.imageData, "field \(field)")
+                XCTAssertNotNil(UIImage(data: imageData), "field \(field)")
+                let backup = try XCTUnwrap(context.fetch(FetchDescriptor<ContactBackup>()).first)
+                XCTAssertEqual(backup.generatedImage, imageData, "field \(field)")
+                XCTAssertNil(backup.imageData, "field \(field)")
+            }
+        }
+    }
+
+    func testConvertAllSkipsNoOpRowsWithDisabledOrWhitespaceOnlyPhotoFields() async throws {
+        try await withFixture { context, _ in
+            LSDefaults.needMakeIncomingPhoto = true
+            LSDefaults.needPhotoContainsOrg = false
+            LSDefaults.needPhotoContainsDept = true
+            LSDefaults.needPhotoContainsJob = true
+            LSDefaults.needContainsOrg = false
+            LSDefaults.needContainsDept = false
+            LSDefaults.needContainsJob = false
+
+            let disabled = CNMutableContact()
+            disabled.givenName = "Disabled field"
+            disabled.organizationName = "Hidden company"
+            let whitespace = CNMutableContact()
+            whitespace.givenName = "Whitespace"
+            whitespace.departmentName = " \t\n"
+            whitespace.jobTitle = "\n  "
+            let empty = CNMutableContact()
+            empty.givenName = "Empty"
+
+            var saved: [String] = []
+            var progress: [Int] = []
+            var totals: [Int] = []
+            let service = ContactService(modelContext: context)
+            try await service.convertAll(
+                contacts: [disabled, whitespace, empty],
+                onProgress: { done, total in progress.append(done); totals.append(total) },
+                isCancelled: { false },
+                save: { saved.append($0.identifier) }
+            )
+
+            XCTAssertTrue(saved.isEmpty)
+            XCTAssertEqual(service.backupCount, 0)
+            XCTAssertEqual(progress, [1, 2, 3])
+            XCTAssertEqual(totals, [3, 3, 3])
+        }
+    }
+
+    func testConvertAllMixedBatchWritesOnlyContactsWithUsablePhotoMaterial() async throws {
+        try await withFixture { context, _ in
+            LSDefaults.needMakeIncomingPhoto = true
+            LSDefaults.needPhotoContainsOrg = true
+            LSDefaults.needPhotoContainsDept = false
+            LSDefaults.needPhotoContainsJob = false
+            LSDefaults.needContainsOrg = false
+            LSDefaults.needContainsDept = false
+            LSDefaults.needContainsJob = false
+
+            let empty = CNMutableContact()
+            empty.givenName = "No material"
+            let text = CNMutableContact()
+            text.givenName = "Text"
+            text.organizationName = "Company"
+            let photo = CNMutableContact()
+            photo.givenName = "Photo"
+            let original = makeTestPhoto(.red)
+            photo.imageData = original
+            var saved: [CNMutableContact] = []
+            var progress: [Int] = []
+            let service = ContactService(modelContext: context)
+
+            try await service.convertAll(
+                contacts: [empty, text, photo],
+                onProgress: { done, _ in progress.append(done) },
+                isCancelled: { false },
+                save: { saved.append($0) }
+            )
+
+            XCTAssertEqual(saved.map(\.identifier), [text.identifier, photo.identifier])
+            XCTAssertEqual(progress, [1, 2, 3])
+            XCTAssertEqual(service.backupCount, 2)
+            for contact in saved {
+                let data = try XCTUnwrap(contact.imageData)
+                XCTAssertNotNil(UIImage(data: data))
+            }
+            XCTAssertNotEqual(saved.last?.imageData, original)
+            let backups = try context.fetch(FetchDescriptor<ContactBackup>())
+            XCTAssertEqual(Set(backups.map(\.id)), Set([text.identifier, photo.identifier]))
+            XCTAssertEqual(backups.first(where: { $0.id == photo.identifier })?.imageData, original)
+        }
+    }
+
+    func testConvertAllSavesSuffixChangeWithoutGeneratingIconOnlyPhoto() async throws {
+        try await withFixture { context, _ in
+            LSDefaults.needMakeIncomingPhoto = true
+            LSDefaults.needPhotoContainsOrg = false
+            LSDefaults.needPhotoContainsDept = false
+            LSDefaults.needPhotoContainsJob = false
+            LSDefaults.needContainsOrg = true
+            LSDefaults.needContainsDept = false
+            LSDefaults.needContainsJob = false
+            let contact = CNMutableContact()
+            contact.givenName = "Suffix only"
+            contact.organizationName = "Company"
+            var saved: [CNMutableContact] = []
+            let service = ContactService(modelContext: context)
+
+            try await service.convertAll(
+                contacts: [contact],
+                onProgress: { _, _ in },
+                isCancelled: { false },
+                save: { saved.append($0) }
+            )
+
+            XCTAssertEqual(saved.map(\.identifier), [contact.identifier])
+            XCTAssertEqual(saved.first?.nameSuffix, "Company")
+            XCTAssertNil(saved.first?.imageData)
+            XCTAssertEqual(service.backupCount, 1)
+            let backup = try XCTUnwrap(context.fetch(FetchDescriptor<ContactBackup>()).first)
+            XCTAssertEqual(backup.generatedSuffix, "Company")
+            XCTAssertNil(backup.generatedImage)
+        }
+    }
+
+    func testConvertAllWithPhotoGenerationDisabledStillSavesSuffix() async throws {
+        try await withFixture { context, _ in
+            LSDefaults.needMakeIncomingPhoto = false
+            LSDefaults.needPhotoContainsOrg = false
+            LSDefaults.needPhotoContainsDept = false
+            LSDefaults.needPhotoContainsJob = false
+            LSDefaults.needContainsOrg = true
+            LSDefaults.needContainsDept = false
+            LSDefaults.needContainsJob = false
+            let contact = CNMutableContact()
+            contact.givenName = "Suffix only"
+            contact.organizationName = "Company"
+            let original = makeTestPhoto(.red)
+            contact.imageData = original
+            var saved: [CNMutableContact] = []
+            let service = ContactService(modelContext: context)
+
+            try await service.convertAll(
+                contacts: [contact],
+                onProgress: { _, _ in },
+                isCancelled: { false },
+                save: { saved.append($0) }
+            )
+
+            XCTAssertEqual(saved.map(\.identifier), [contact.identifier])
+            XCTAssertEqual(saved.first?.nameSuffix, "Company")
+            XCTAssertEqual(saved.first?.imageData, original)
+            XCTAssertEqual(service.backupCount, 1)
+            let backup = try XCTUnwrap(context.fetch(FetchDescriptor<ContactBackup>()).first)
+            XCTAssertNil(backup.generatedImage)
+            XCTAssertEqual(backup.imageData, original)
+        }
+    }
+
+    func testConvertAllUsesBackedUpOriginalPhotoInsteadOfGeneratedPhoto() async throws {
+        try await withFixture { context, _ in
+            LSDefaults.needMakeIncomingPhoto = true
+            LSDefaults.needPhotoContainsOrg = false
+            LSDefaults.needPhotoContainsDept = false
+            LSDefaults.needPhotoContainsJob = false
+            LSDefaults.needContainsOrg = false
+            LSDefaults.needContainsDept = false
+            LSDefaults.needContainsJob = false
+
+            let photo = CNMutableContact()
+            photo.givenName = "Original photo available"
+            let generated = makeTestPhoto(.blue)
+            let original = makeTestPhoto(.red)
+            photo.imageData = generated
+            let backup = ContactBackup(id: photo.identifier)
+            backup.imageData = original
+            backup.generatedImage = generated
+            context.insert(backup)
+
+            let generatedOnly = CNMutableContact()
+            generatedOnly.givenName = "No original photo"
+            generatedOnly.imageData = generated
+            let generatedOnlyBackup = ContactBackup(id: generatedOnly.identifier)
+            generatedOnlyBackup.generatedImage = generated
+            context.insert(generatedOnlyBackup)
+            try context.save()
+
+            var saved: [CNMutableContact] = []
+            let service = ContactService(modelContext: context)
+            try await service.convertAll(
+                contacts: [photo, generatedOnly],
+                onProgress: { _, _ in },
+                isCancelled: { false },
+                save: { saved.append($0) }
+            )
+
+            XCTAssertEqual(saved.map(\.identifier), [photo.identifier])
+            let rendered = try XCTUnwrap(saved.first?.imageData)
+            XCTAssertNotNil(UIImage(data: rendered))
+            XCTAssertNotEqual(rendered, generated)
+            XCTAssertEqual(backup.imageData, original)
+            XCTAssertEqual(backup.generatedImage, rendered)
+            XCTAssertNil(generatedOnlyBackup.imageData)
+            XCTAssertEqual(generatedOnlyBackup.generatedImage, generated)
+            XCTAssertEqual(service.backupCount, 2)
+        }
+    }
+
+    private func makeTestPhoto(_ color: UIColor) -> Data {
+        UIGraphicsImageRenderer(size: CGSize(width: 12, height: 12)).image { renderer in
+            color.setFill()
+            renderer.cgContext.fill(CGRect(x: 0, y: 0, width: 12, height: 12))
+        }.pngData()!
+    }
 }
 
 @MainActor
@@ -230,6 +563,7 @@ private final class SelectedContactStoreStub: SelectedContactStore {
     var requestedIDs: [String] = []
     var savedIDs: [String] = []
     var savedSuffix: String?
+    var savedImageData: Data?
     var rejectSave = false
     var beforeSave: (() throws -> Void)?
 
@@ -243,6 +577,7 @@ private final class SelectedContactStoreStub: SelectedContactStore {
     func save(_ contact: CNMutableContact) async throws {
         savedIDs.append(contact.identifier)
         savedSuffix = contact.nameSuffix
+        savedImageData = contact.imageData
         try beforeSave?()
         if rejectSave {
             throw NSError(domain: "Issue91Test", code: 1)

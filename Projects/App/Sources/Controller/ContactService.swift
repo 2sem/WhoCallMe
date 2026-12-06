@@ -20,14 +20,28 @@ final class ContactService: ObservableObject {
     ) async throws {
         try await ContactStore.shared.requestAccess()
         let contacts = try await ContactStore.shared.fetchAll(keys: ContactStore.keysForConvert)
+        try await convertAll(contacts: contacts, onProgress: onProgress, isCancelled: isCancelled) {
+            try await ContactStore.shared.save($0)
+        }
+    }
+
+    func convertAll(
+        contacts: [CNContact],
+        onProgress: (Int, Int) -> Void,
+        isCancelled: () -> Bool,
+        save: (CNMutableContact) async throws -> Void
+    ) async throws {
         let total = contacts.count
 
         for (i, contact) in contacts.enumerated() {
             guard !isCancelled() else { return }
             if let target = contact.mutableCopy() as? CNMutableContact {
-                try await convertContact(contact, target: target, includeNotes: LSDefaults.needMakeChoseong) {
-                    try await ContactStore.shared.save($0)
-                }
+                try await convertContact(
+                    contact,
+                    target: target,
+                    includeNotes: LSDefaults.needMakeChoseong,
+                    save: save
+                )
             }
             onProgress(i + 1, total)
             // Give the main run loop a turn between contacts so touches,
@@ -174,26 +188,44 @@ final class ContactService: ObservableObject {
             throw ContactError.conversionBackupReadFailed
         }
 
+        let originalImageData: Data?
+        if let existingBackup, GeneratedImageDetector.isGeneratedImage(
+            currentImageData: contact.imageData,
+            generatedImageData: existingBackup.generatedImage
+        ) {
+            originalImageData = existingBackup.imageData
+        } else {
+            // An unconverted or manually changed photo is the new original.
+            originalImageData = contact.imageData
+        }
+
+        let generatePhoto = LSDefaults.needMakeIncomingPhoto
+        let originalImage = generatePhoto ? originalImageData.flatMap { UIImage(data: $0) } : nil
+        let skipPhoto = generatePhoto
+            && !ContactImageRenderer.hasUsableMaterial(contact: contact, originalImage: originalImage)
+
         // Keep backup changes out of SwiftData (including autosave) until Contacts accepts the update.
         let backup = ContactBackup(id: contact.identifier)
         if let existingBackup {
             copyConversionFields(from: existingBackup, to: backup)
         }
-        if existingBackup == nil {
-            backup.imageData = contact.imageData
-        } else if !GeneratedImageDetector.isGeneratedImage(
-            currentImageData: contact.imageData,
-            generatedImageData: backup.generatedImage
-        ) {
-            // User manually changed their photo since last conversion — track new original
-            backup.imageData = contact.imageData
+        backup.imageData = originalImageData
+
+        let shouldGenerateNotes = includeNotes && (
+            !skipPhoto || (contact.isKeyAvailable(CNContactNoteKey) && target.isKeyAvailable(CNContactNoteKey))
+        )
+        ContactConverter.generateIndex(target, backup: backup, includeNotes: shouldGenerateNotes)
+
+        // Suffix, nickname, and search indexing are independent of photo generation.
+        if skipPhoto,
+           target.nameSuffix == contact.nameSuffix,
+           target.nickname == contact.nickname,
+           !shouldGenerateNotes || target.note == contact.note {
+            return
         }
 
-        ContactConverter.generateIndex(target, backup: backup, includeNotes: includeNotes)
-
         // Image generation via SwiftUI contact template
-        if LSDefaults.needMakeIncomingPhoto {
-            let originalImage = backup.imageData.flatMap { UIImage(data: $0) }
+        if generatePhoto, !skipPhoto {
             if let rendered = ContactImageRenderer.render(contact: target, originalImage: originalImage) {
                 // PNG encoding is pure CPU and needs no main-actor state, so
                 // push it off the main actor. `render` itself stays on main
@@ -205,7 +237,7 @@ final class ContactService: ObservableObject {
                 target.imageData = data
                 backup.generatedImage = data
             }
-        } else {
+        } else if !generatePhoto {
             target.imageData = backup.imageData
         }
 
