@@ -19,11 +19,11 @@ mise x -- tuist generate
 # Build via xcodebuild (workspace-based)
 xcodebuild -workspace WhoCallMe.xcworkspace -scheme App -configuration Debug build
 
-# Run tests
-xcodebuild -workspace WhoCallMe.xcworkspace -scheme App -destination 'platform=iOS Simulator,name=iPhone 16' test
+# Run tests (prefer a booted simulator; fall back to iPhone 18 Pro if iPhone 16 isn't available)
+xcodebuild -workspace WhoCallMe.xcworkspace -scheme App -destination 'platform=iOS Simulator,name=iPhone 18 Pro' test
 
 # Run a single test class
-xcodebuild -workspace WhoCallMe.xcworkspace -scheme App -destination 'platform=iOS Simulator,name=iPhone 16' -only-testing:AppTests/WhoCallMeTests test
+xcodebuild -workspace WhoCallMe.xcworkspace -scheme App -destination 'platform=iOS Simulator,name=iPhone 18 Pro' -only-testing:AppTests/WhoCallMeTests test
 ```
 
 **IMPORTANT**: Never run `tuist generate` alone — always run `tuist install` first if dependencies may have changed.
