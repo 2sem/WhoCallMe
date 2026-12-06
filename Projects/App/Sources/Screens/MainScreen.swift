@@ -45,6 +45,12 @@ struct MainScreen: View {
         return Double(max(0, p)) / Double(totalCount)
     }
 
+    private var displayedCount: Int {
+        // Convert One fills the ring for the current save, but the number represents
+        // all distinct contacts with a persisted conversion backup.
+        mode == .convertOne ? Set(backups.map(\.id)).count : progressedCount
+    }
+
     var statusText: String {
         switch operationState {
         case .ready: return ""
@@ -203,7 +209,7 @@ struct MainScreen: View {
                 .shadow(color: Color.appAmberDeep.opacity(0.25), radius: 20)
 
             VStack(spacing: .sp2xs) {
-                Text("\(progressedCount)")
+                Text("\(displayedCount)")
                     .font(.system(size: 80, weight: .thin))
                     .monospacedDigit()
                     .foregroundStyle(Color.appTextPrimary)
