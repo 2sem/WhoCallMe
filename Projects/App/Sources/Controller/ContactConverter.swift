@@ -7,7 +7,11 @@ struct ContactConverter {
 
     // MARK: - Generate Index (adds cho-seong, nickname, suffix)
 
-    static func generateIndex(_ contact: CNMutableContact, backup: ContactBackup?) {
+    static func generateIndex(
+        _ contact: CNMutableContact,
+        backup: ContactBackup?,
+        includeNotes: Bool = LSDefaults.needMakeChoseong
+    ) {
         // Preserve original suffix if it was changed since last convert
         if (backup?.generatedSuffix ?? "") != contact.nameSuffix {
             backup?.suffix = contact.nameSuffix
@@ -48,7 +52,7 @@ struct ContactConverter {
         }
 
         // Insert cho-seong into note
-        guard LSDefaults.needMakeChoseong else { return }
+        guard includeNotes else { return }
         let choSeongs = (fullDesc + jobDesc).getKoreanChoSeongs() ?? ""
         guard !choSeongs.isEmpty else { return }
 

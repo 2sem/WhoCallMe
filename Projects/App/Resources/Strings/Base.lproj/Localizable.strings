@@ -52,6 +52,25 @@ OK="OK";
 STOP="Stop";
 
 MSG_PLEASE_ALLOW_APP_CONTACTS="Please allow the app to access your contacts through the Settings";
+ERR_CONTACTS_ACCESS_RESTRICTED="Contacts access is restricted on this device. Ask your device administrator or the person who manages its restrictions to allow access.";
+ERR_SELECTED_CONTACT_UNAVAILABLE="WhoCallMe can’t access this contact. In iOS Settings, allow WhoCallMe to access this contact, then select it again. If access is already allowed, check that the contact still exists in Contacts.";
+CONTACTS_OPEN_IOS_SETTINGS="Open iOS Settings";
+CONTACTS_PICKER_CANCEL="Cancel";
+LIMITED_CONTACTS_MANAGE_ACCESS="Manage Contact Access";
+LIMITED_CONTACTS_INSTRUCTIONS="Only contacts you’ve shared with WhoCallMe appear here. To convert one, select it from the list. Full Access isn’t needed.";
+LIMITED_CONTACTS_LIST_TITLE="Shared Contacts";
+LIMITED_CONTACTS_LOADING="Loading shared contacts…";
+LIMITED_CONTACTS_EMPTY="No shared contacts yet. Use Manage Contact Access to add one.";
+LIMITED_CONTACTS_UNNAMED="Unnamed Contact";
+LIMITED_CONTACTS_SELECT_HINT="Converts this contact.";
+LIMITED_CONTACTS_RETRY="Try Again";
+ERR_LIMITED_CONTACTS_LOAD="WhoCallMe couldn’t load your shared contacts. Try again, or check Contacts access in iOS Settings.";
+ERR_LIMITED_CONTACTS_ACCESS_CHANGED="Your Contacts access changed. Close this list and open Convert 1 Contact again.";
+ERR_SELECTED_CONTACT_READ_FAILED="WhoCallMe couldn’t read this contact. Check that it opens in Contacts and that WhoCallMe has access to it in iOS Settings, then try again.";
+ERR_SELECTED_CONTACT_WRITE_FAILED="No changes were saved. Check that you can edit this contact in Contacts and that WhoCallMe still has access to it in iOS Settings, then try again.";
+ERR_SELECTED_CONTACT_NOTES_UNAVAILABLE="iOS didn’t allow access to this contact’s Notes field. To convert without changing Notes, turn off Korean Consonant Search in WhoCallMe Settings and try again.";
+ERR_CONVERSION_BACKUP_READ_FAILED="WhoCallMe couldn’t read its backup for this contact, so this contact wasn’t changed. Reopen WhoCallMe and try again.";
+ERR_CONVERSION_BACKUP_SAVE_FAILED="The contact was updated, but WhoCallMe couldn’t save its backup. Automatic restore may not work for this contact.";
 
 SETTINGS="Settings";
 
