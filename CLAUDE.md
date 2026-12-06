@@ -2,6 +2,12 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Commit and Pull Request Workflow
+
+- Make changes on a branch based on `origin/main`. Do not commit directly on `main` or push directly to `origin/main`.
+- Commit only changes for the task. Leave unrelated local edits out of the commit.
+- Push the branch and open a pull request targeting `main`. Include what changed and how it was verified before requesting review.
+
 ## Build Commands
 
 This project uses **Tuist 4.207.1** (managed via `mise`) as the project generator. The Xcode project files are generated — do not edit `.xcodeproj` files directly.
