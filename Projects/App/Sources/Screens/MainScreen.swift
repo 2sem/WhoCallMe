@@ -6,18 +6,25 @@ import FirebaseAnalytics
 // MARK: - Main Screen
 
 struct MainScreen: View {
-    enum Mode { case convertAll, convertOne, restoreAll, previewOne, clearAll }
+    enum Mode { case convertAll, convertOne, restoreAll, clearAll }
     enum OperationState { case ready, running, stopped, completed }
+
+    private enum ContactPicker: String, Identifiable {
+        case preview, fullConversion, limitedConversion
+        var id: Self { self }
+    }
 
     @State private var mode: Mode = .convertAll
     @State private var operationState: OperationState = .ready
     @State private var progressedCount: Int = 0
     @State private var totalCount: Int = 0
-    @State private var isShowingContactPicker = false
-    @State private var contactPickerMode: Mode = .convertOne
+    @State private var contactPicker: ContactPicker?
+    @State private var isPreparingConvertOne = false
+    @State private var selectedContactIdentifier: String?
     @State private var previewContact: CNContact?
 
     @EnvironmentObject private var adManager: SwiftUIAdManager
+    @Environment(\.openURL) private var openURL
     @AppStorage(LSDefaults.Keys.ConvertAllCount) private var convertAllCount: Int = 0
 
     @Environment(\.modelContext) private var modelContext
@@ -25,6 +32,7 @@ struct MainScreen: View {
     @State private var contactService: ContactService?
     @State private var errorMessage: String?
     @State private var showError = false
+    @State private var offerContactSettings = false
     @State private var showRestoreConfirm = false
     @State private var showClearConfirm = false
     @State private var showConvertConfirm = false
@@ -49,7 +57,6 @@ struct MainScreen: View {
                 return NSLocalizedString(operationState == .running ? "STATUS_RESTORING" : "STATUS_RESTORED", comment: "")
             case .clearAll:
                 return NSLocalizedString(operationState == .running ? "STATUS_CLEARING" : "STATUS_CLEARED", comment: "")
-            default: return ""
             }
         }
     }
@@ -77,23 +84,7 @@ struct MainScreen: View {
                 Spacer()
 
                 VStack(spacing: .spLG) {
-                    ZStack {
-                        RingProgressView(progress: progress)
-                            .frame(width: 240, height: 240)
-                            .shadow(color: Color.appAmberDeep.opacity(0.25), radius: 20)
-
-                        VStack(spacing: .sp2xs) {
-                            Text("\(progressedCount)")
-                                .font(.system(size: 80, weight: .thin))
-                                .monospacedDigit()
-                                .foregroundStyle(Color.appTextPrimary)
-                            if !statusText.isEmpty {
-                                Text(statusText)
-                                    .appEyebrow()
-                                    .foregroundStyle(Color.appTextTertiary)
-                            }
-                        }
-                    }
+                    progressDisplay
 
                     convertAllButton
                         .padding(.horizontal, .spMD)
@@ -128,17 +119,24 @@ struct MainScreen: View {
         }
         .onAppear {
             contactService = ContactService(modelContext: modelContext)
+            guard mode != .convertOne else { return }
             progressedCount = backups.count
+            // Don't ask for access or enumerate contacts before the user starts a Contacts action.
+            guard CNContactStore.authorizationStatus(for: .contacts) == .authorized else {
+                totalCount = backups.count
+                return
+            }
             Task {
-                if let count = try? await ContactStore.shared.fetchCount() {
-                    totalCount = max(count, backups.count)
-                } else {
-                    totalCount = backups.count
-                }
+                let count = try? await ContactStore.shared.fetchCount()
+                guard mode != .convertOne else { return }
+                totalCount = max(count ?? 0, backups.count)
             }
         }
-        .alert("Error", isPresented: $showError) {
-            Button("OK", role: .cancel) {}
+        .alert("ERROR", isPresented: $showError) {
+            if offerContactSettings {
+                Button("CONTACTS_OPEN_IOS_SETTINGS", action: openContactSettings)
+            }
+            Button("OK", role: .cancel) { offerContactSettings = false }
         } message: {
             Text(errorMessage ?? "")
         }
@@ -172,35 +170,51 @@ struct MainScreen: View {
             }
             Button(NSLocalizedString("WARN_CONVERT_ALL_LATER", comment: ""), role: .cancel) {}
         }
-        .sheet(isPresented: $isShowingContactPicker) {
-            ContactPickerView { contact in
-                isShowingContactPicker = false
-                guard let contact else { return }
-                if contactPickerMode == .previewOne {
-                    Analytics.logLeesamEvent(.previewCall)
-                    previewContact = contact
-                } else {
-                    Task {
-                        do {
-                            Analytics.logLeesamEvent(.convertOne)
-                            try await contactService?.convertOne(contact)
-                            if let count = try? await ContactStore.shared.fetchCount() {
-                                totalCount = max(count, backups.count)
-                            }
-                            progressedCount = backups.count
-                            mode = .convertOne
-                            operationState = .completed
-                        } catch {
-                            errorMessage = error.localizedDescription
-                            showError = true
-                        }
+        .sheet(item: $contactPicker, onDismiss: convertPickedContact) { picker in
+            switch picker {
+            case .preview:
+                ContactPickerView { contact in
+                    contactPicker = nil
+                    if let contact {
+                        Analytics.logLeesamEvent(.previewCall)
+                        previewContact = contact
                     }
+                }
+            case .fullConversion:
+                ContactPickerView { contact in
+                    selectedContactIdentifier = contact?.identifier
+                    contactPicker = nil
+                }
+            case .limitedConversion:
+                LimitedContactPickerView { identifier in
+                    selectedContactIdentifier = identifier
+                    contactPicker = nil
                 }
             }
         }
     }
 
     // MARK: - Subviews
+
+    private var progressDisplay: some View {
+        ZStack {
+            RingProgressView(progress: progress)
+                .frame(width: 240, height: 240)
+                .shadow(color: Color.appAmberDeep.opacity(0.25), radius: 20)
+
+            VStack(spacing: .sp2xs) {
+                Text("\(progressedCount)")
+                    .font(.system(size: 80, weight: .thin))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.appTextPrimary)
+                if !statusText.isEmpty {
+                    Text(statusText)
+                        .appEyebrow()
+                        .foregroundStyle(Color.appTextTertiary)
+                }
+            }
+        }
+    }
 
     private var headerBar: some View {
         HStack(spacing: .spSM) {
@@ -214,8 +228,7 @@ struct MainScreen: View {
                 .font(.title3.bold())
             Spacer()
             Button {
-                contactPickerMode = .previewOne
-                isShowingContactPicker = true
+                contactPicker = .preview
             } label: {
                 Text("MAIN_PREVIEW")
                     .font(.subheadline.weight(.medium))
@@ -225,43 +238,43 @@ struct MainScreen: View {
                     .clipShape(Capsule())
             }
             .foregroundStyle(Color.appTextPrimary)
+            .disabled(isPreparingConvertOne || (isRunning && mode == .convertOne))
         }
     }
 
     private var convertAllButton: some View {
-        Button {
-            if isRunning {
+        let canStop = isRunning && mode != .convertOne
+        return Button {
+            if canStop {
                 operationState = .stopped
             } else {
                 showConvertConfirm = true
             }
         } label: {
             HStack(spacing: .spXS) {
-                Image(systemName: isRunning ? "stop.fill" : "arrow.2.squarepath")
+                Image(systemName: canStop ? "stop.fill" : "arrow.2.squarepath")
                     .font(.body.weight(.semibold))
-                Text(isRunning ? NSLocalizedString("STOP", comment: "") : NSLocalizedString("MAIN_CONVERT", comment: ""))
+                Text(canStop ? NSLocalizedString("STOP", comment: "") : NSLocalizedString("MAIN_CONVERT", comment: ""))
                     .appBody()
                     .fontWeight(.semibold)
             }
         }
         .buttonStyle(
             AppCapsuleButtonStyle(
-                tone: isRunning ? .destructive : .primary,
-                foreground: isRunning ? .appNightText : .appInk
+                tone: canStop ? .destructive : .primary,
+                foreground: canStop ? .appNightText : .appInk
             )
         )
+        .disabled(isPreparingConvertOne || (isRunning && mode == .convertOne))
         .animation(.appEase, value: isRunning)
     }
 
     private var actionsCard: some View {
         VStack(spacing: 0) {
-            Button {
-                contactPickerMode = .convertOne
-                isShowingContactPicker = true
-            } label: {
+            Button(action: presentConvertOnePicker) {
                 AppActionRow(title: "MAIN_CONVERT_ONE", icon: "arrow.2.squarepath")
             }
-            .disabled(isRunning)
+            .disabled(isRunning || isPreparingConvertOne)
 
             Divider()
                 .padding(.leading, 62)
@@ -281,8 +294,8 @@ struct MainScreen: View {
 
     private var bottomBar: some View {
         HStack(spacing: .spSM) {
-            let restoreDisabled = isRunning && mode != .restoreAll
-            let clearDisabled = isRunning && mode != .clearAll
+            let restoreDisabled = isPreparingConvertOne || (isRunning && mode != .restoreAll)
+            let clearDisabled = isPreparingConvertOne || (isRunning && mode != .clearAll)
 
             Button {
                 if isRunning && mode == .restoreAll {
@@ -391,6 +404,67 @@ struct MainScreen: View {
     }
 
     // MARK: - Operations
+
+    private func presentConvertOnePicker() {
+        guard !isPreparingConvertOne, !isRunning else { return }
+        isPreparingConvertOne = true
+        Task {
+            defer { isPreparingConvertOne = false }
+            do {
+                try await ContactStore.shared.requestAccessForSelectedContact()
+                switch CNContactStore.authorizationStatus(for: .contacts) {
+                case .limited:
+                    contactPicker = .limitedConversion
+                case .authorized:
+                    contactPicker = .fullConversion
+                case .restricted:
+                    throw ContactError.accessRestricted
+                default:
+                    throw ContactError.permissionDenied
+                }
+            } catch {
+                presentConvertOneError(error)
+            }
+        }
+    }
+
+    private func convertPickedContact() {
+        guard let identifier = selectedContactIdentifier else { return }
+        selectedContactIdentifier = nil
+        Analytics.logLeesamEvent(.convertOne)
+        runConvertOne(identifier)
+    }
+
+    private func openContactSettings() {
+        offerContactSettings = false
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        openURL(url)
+    }
+
+    private func presentConvertOneError(_ error: Error) {
+        offerContactSettings = (error as? ContactError) == .permissionDenied
+        errorMessage = error.localizedDescription
+        showError = true
+    }
+
+    private func runConvertOne(_ identifier: String) {
+        let service = contactService ?? ContactService(modelContext: modelContext)
+        mode = .convertOne
+        operationState = .running
+        progressedCount = 0
+        totalCount = 1
+
+        Task {
+            do {
+                try await service.convertOne(identifier)
+                progressedCount = 1
+                operationState = .completed
+            } catch {
+                operationState = .ready
+                presentConvertOneError(error)
+            }
+        }
+    }
 
     private func startConvertAll() async {
         guard let service = contactService else { return }
